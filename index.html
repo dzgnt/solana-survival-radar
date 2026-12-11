@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Solana Long-Tail Survival Radar — DZ GNT</title>
+<meta name="description" content="Which newly launched Solana pools are still alive? Live survival scoring of Solana DEX pools from CoinGecko onchain data.">
+<style>
+:root{--blue:#207daf;--ink:#10222e;--mut:#5b7180;--bg:#f4f8fb;--card:#fff;--line:#d7e6ef;--good:#12805c;--warn:#b7791f;--bad:#b42318}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--ink)}
+header{background:var(--blue);color:#fff;padding:22px 16px}
+header h1{margin:0;font-size:clamp(22px,5vw,34px);line-height:1.15}
+header p{margin:8px 0 0;opacity:.92;max-width:760px}
+main{max-width:1080px;margin:0 auto;padding:16px}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin:6px 0 14px}
+.stat{background:var(--card);border:1px solid var(--line);border-top:4px solid var(--blue);border-radius:10px;padding:12px}
+.stat b{display:block;font-size:24px}.stat span{color:var(--mut);font-size:13px}
+.bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:10px 0}
+button{background:var(--blue);color:#fff;border:0;border-radius:8px;padding:10px 14px;font-weight:700;cursor:pointer}
+button.ghost{background:#fff;color:var(--blue);border:1px solid var(--blue)}
+select,input{padding:10px;border:1px solid var(--line);border-radius:8px;background:#fff}
+table{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--line);border-radius:10px;overflow:hidden}
+th,td{padding:10px;text-align:left;border-bottom:1px solid var(--line);font-size:14px;vertical-align:top}
+th{background:#eaf3f9;color:#174a66}
+.score{font-weight:800}.alive{color:var(--good)}.fragile{color:var(--warn)}.dead{color:var(--bad)}
+.pill{display:inline-block;padding:2px 8px;border-radius:999px;background:#eaf3f9;font-size:12px;font-weight:700}
+.note{color:var(--mut);font-size:13px;line-height:1.55}
+pre{white-space:pre-wrap;background:#0e2a3a;color:#e8f4fb;border-radius:10px;padding:14px;font-size:13px}
+footer{max-width:1080px;margin:0 auto;padding:8px 16px 28px;color:var(--mut);font-size:13px}
+@media(max-width:720px){th:nth-child(4),td:nth-child(4),th:nth-child(6),td:nth-child(6){display:none}}
+</style>
+</head>
+<body>
+<header>
+  <h1>Solana Long-Tail Survival Radar</h1>
+  <p>Thousands of Solana pools launch and most quietly die. This radar scores live Solana DEX pools from CoinGecko onchain data — liquidity depth, real trading, buyer breadth and age — so you can see which long-tail launches are actually still alive.</p>
+</header>
+<main>
+  <div class="stats" id="stats"><div class="stat"><b>…</b><span>loading live pools</span></div></div>
+  <div class="bar">
+    <button id="refresh">↻ Refresh live data</button>
+    <select id="filter" aria-label="Filter">
+      <option value="all">All pools</option><option value="alive">Alive (score ≥ 55)</option>
+      <option value="fragile">Fragile (30–54)</option><option value="dead">Likely dead (&lt; 30)</option>
+      <option value="new">Born in last 24h</option><option value="veteran">Survived 7d+</option>
+    </select>
+    <input id="q" type="search" placeholder="Search token / pair…" aria-label="Search">
+    <span class="note" id="stamp"></span>
+  </div>
+  <table aria-label="Solana pool survival scores">
+    <thead><tr><th>Pool</th><th>Survival</th><th>Age</th><th>Liquidity</th><th>24h volume</th><th>Buyers / Sellers 24h</th><th>24h price</th></tr></thead>
+    <tbody id="rows"><tr><td colspan="7">Loading from CoinGecko…</td></tr></tbody>
+  </table>
+  <h2>How the survival score works</h2>
+  <p class="note">Score 0–100, computed in your browser from CoinGecko onchain pool attributes: liquidity depth (reserve USD, log-scaled, 35 pts), trading reality (24h volume vs liquidity, capped so wash volume can't max it, 25 pts), buyer breadth (unique buyers vs sellers, 20 pts), and proven age (surviving days, log-scaled, 20 pts). A brand-new pool can look hot and still score low — that is the point: survival is earned over time. This is analytics, not financial advice; most long-tail tokens go to zero.</p>
+  <h2>Today's shareable report</h2>
+  <pre id="report">Generating after data loads…</pre>
+  <div class="bar"><button class="ghost" id="copy">Copy report</button><span class="note" id="copied"></span></div>
+</main>
+<footer>Built by DZ GNT for the CoinGecko × Superteam Long Tail hackathon (Analytics, Data &amp; Media track). Data by <a href="https://www.coingecko.com/en/api">CoinGecko API</a> — onchain Solana network pools. Not financial advice.</footer>
+<script>
+const API = "/api/pools"; // server proxy injects the CoinGecko key; no key in client
+const $ = id => document.getElementById(id);
+const fmt$ = n => n==null||!isFinite(n) ? "—" : "$" + Intl.NumberFormat("en",{notation:"compact",maximumFractionDigits:2}).format(n);
+let pools = [];
+
+function score(a){
+  const liq = parseFloat(a.reserve_in_usd)||0;
+  const vol = parseFloat((a.volume_usd||{}).h24)||0;
+  const tx = (a.transactions||{}).h24||{};
+  const buyers = tx.buyers||0, sellers = tx.sellers||0;
+  const ageH = Math.max(0,(Date.now()-new Date(a.pool_created_at))/3.6e6);
+  const liqPts = 35*Math.min(1, Math.log10(1+liq)/6);              // $1M reserve ≈ full
+  const volPts = 25*Math.min(1, (liq>0?vol/liq:0)/2);             // vol = 2× liq caps out
+  const breadth = buyers+sellers>0 ? buyers/(buyers+sellers) : 0;
+  const breadthPts = 20*breadth*Math.min(1,(buyers+sellers)/50);  // needs real crowd
+  const agePts = 20*Math.min(1, Math.log10(1+ageH/24)/1.48);      // ~30d ≈ full
+  return {total:Math.round(liqPts+volPts+breadthPts+agePts), liq, vol, buyers, sellers, ageH,
+          change: parseFloat((a.price_change_percentage||{}).h24)};
+}
+const band = s => s>=55 ? ["alive","Alive"] : s>=30 ? ["fragile","Fragile"] : ["dead","Likely dead"];
+const ageTxt = h => h<1 ? Math.round(h*60)+"m" : h<48 ? h.toFixed(1)+"h" : (h/24).toFixed(1)+"d";
+
+async function load(){
+  $("stamp").textContent = "fetching…";
+  const urls = [API+"?kind=trending&page=1", API+"?kind=trending&page=2", API+"?kind=new&page=1"];
+  const pages = await Promise.all(urls.map(u => fetch(u).then(r=>r.json()).catch(()=>({data:[]}))));
+  const seen = new Map();
+  for (const p of pages) for (const row of (p.data||[])) if(!seen.has(row.id)) seen.set(row.id,row);
+  pools = [...seen.values()].map(r => ({name:r.attributes.name, addr:r.attributes.address, ...score(r.attributes)}))
+                            .sort((a,b)=>b.total-a.total);
+  $("stamp").textContent = "live · " + new Date().toLocaleTimeString() + " · " + pools.length + " Solana pools";
+  render();
+}
+function render(){
+  const f = $("filter").value, q = $("q").value.toLowerCase();
+  const alive = pools.filter(p=>p.total>=55), dead = pools.filter(p=>p.total<30);
+  const newborn = pools.filter(p=>p.ageH<24), vet = pools.filter(p=>p.ageH>=168);
+  const med = pools.length ? pools.map(p=>p.liq).sort((a,b)=>a-b)[Math.floor(pools.length/2)] : 0;
+  $("stats").innerHTML = [
+    [pools.length,"Solana pools scanned"],[alive.length,"alive (score ≥ 55)"],
+    [dead.length,"likely dead (< 30)"],[vet.length,"survived 7d+"],
+    [fmt$(med),"median liquidity"]]
+    .map(([v,l])=>`<div class="stat"><b>${v}</b><span>${l}</span></div>`).join("");
+  const show = pools.filter(p =>
+    (f==="all" || (f==="alive"&&p.total>=55) || (f==="fragile"&&p.total>=30&&p.total<55) ||
+     (f==="dead"&&p.total<30) || (f==="new"&&p.ageH<24) || (f==="veteran"&&p.ageH>=168)) &&
+    p.name.toLowerCase().includes(q));
+  $("rows").innerHTML = show.map(p=>{const [cls,label]=band(p.total);return `<tr>
+    <td><b>${p.name}</b><br><span class="pill">${label}</span></td>
+    <td class="score ${cls}">${p.total}/100</td><td>${ageTxt(p.ageH)}</td>
+    <td>${fmt$(p.liq)}</td><td>${fmt$(p.vol)}</td><td>${p.buyers} / ${p.sellers}</td>
+    <td>${isFinite(p.change)?(p.change>=0?"+":"")+p.change.toFixed(1)+"%":"—"}</td></tr>`}).join("")
+    || `<tr><td colspan="7">No pools match.</td></tr>`;
+  const top = pools.slice(0,3).map((p,i)=>`${i+1}. ${p.name} — ${p.total}/100, ${ageTxt(p.ageH)} old, ${fmt$(p.liq)} liquidity`).join("\n");
+  $("report").textContent =
+`🛰️ Solana Long-Tail Survival Radar — ${new Date().toISOString().slice(0,10)}
+Scanned ${pools.length} live Solana pools (CoinGecko onchain): ${alive.length} alive, ${dead.length} likely dead, ${vet.length} survived 7d+, ${newborn.length} born in the last 24h. Median liquidity ${fmt$(med)}.
+Top survivors:\n${top}
+Most launches die quietly. Survival is earned. Data: CoinGecko API · by DZ GNT`;
+}
+$("refresh").onclick = load;
+$("filter").onchange = render;
+$("q").oninput = render;
+$("copy").onclick = async () => { await navigator.clipboard.writeText($("report").textContent); $("copied").textContent = "copied ✓"; };
+load().catch(e => { $("rows").innerHTML = `<tr><td colspan="7">CoinGecko fetch failed (${e.message}). Hit refresh — free-tier rate limits reset quickly.</td></tr>`; });
+</script>
+</body>
+</html>
